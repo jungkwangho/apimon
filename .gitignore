@@ -1,0 +1,18 @@
+*.exe
+*.pdb
+*.obj
+*.ilk
+*.log
+*.tmp
+
+# 고객사/제품 이름·실제 설치 경로가 들어 있는 로컬 설정 bat. 저장소에는 *.example 만 올린다.
+# 새로 받으면 *.bat.example 을 복사해 .bat 으로 만들고 TARGET 을 고친다.
+bin/x86/ApiMon.bat
+bin/x86/ApiMon_dist.bat
+bin/x86/test.bat
+bin/x64/test.bat
+scripts/ApiMon.bat
+scripts/test.bat
+
+# 로컬 시험 로그
+bin/x86/log.txt

@@ -1,0 +1,146 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+
+echo ======================================================================
+echo  사용 제한 안내
+echo  1. 다른 프로그램의 동작을 들여다보는 진단 도구임.
+echo     악의적인 목적으로 오용되면 보안 위협이 될 수 있음.
+echo  2. 고객사 환경에서만 발생하는 문제를 점검하기 위해
+echo     고객사 요청에 따라 일시적으로만 사용함.
+echo     다른 곳으로 복사하거나 전달하면 안 됨.
+echo     유출 또는 오용으로 생긴 피해는 책임지지 않음.
+echo  3. 작업이 끝나면 복사한 폴더를 반드시 삭제해야 함.
+echo ======================================================================
+echo.
+set "TARGET=C:\Program Files (x86)\Vendor\Product\Target.exe"
+set "TARGET_ARGS="
+set "LOG_DIR=."
+set "STACK=10"
+
+set "APIS=ws2_32!WSAStartup!WORD 1,ws2_32!WSACleanup"
+set "APIS=%APIS%,ws2_32!accept!SOCKET 1,mswsock!AcceptEx!SOCKET 1,SOCKET 2"
+set "APIS=%APIS%,LoadLibraryExW!LPCWSTR 1,HANDLE 2,DWORD 3"
+set "APIS=%APIS%,FreeLibrary!HMODULE 1,FreeLibraryAndExitThread!HMODULE 1,DWORD 2"
+
+set "PAIRS=WSAStartup:WSACleanup"
+
+set "HIDE=1"
+
+set "_NO_DEBUG_HEAP=1"
+
+for %%I in ("%TARGET%") do set "TARGET_FULL=%%~fI"
+for %%I in ("%TARGET%") do set "TARGET_DIR=%%~dpI"
+for %%I in ("%TARGET%") do set "TARGET_NAME=%%~nxI"
+
+if not exist "%~dp0ApiMon.exe" goto :err_apimon
+if not exist "%TARGET_FULL%" goto :err_target
+
+tasklist /fi "imagename eq ApiMon.exe" /fo csv /nh 2>nul | find /i "ApiMon.exe" >nul
+if not errorlevel 1 goto :err_running
+
+if not defined LOG_DIR if defined APIMON_LOG_DIR set "LOG_DIR=%APIMON_LOG_DIR%"
+if not defined LOG_DIR for /f "usebackq delims=" %%D in (`powershell -NoProfile -Command "[Environment]::GetFolderPath('Desktop')"`) do set "LOG_DIR=%%D"
+if not defined LOG_DIR set "LOG_DIR=%USERPROFILE%\Desktop"
+for %%I in ("%LOG_DIR%\.") do set "LOG_DIR=%%~fI"
+if not exist "%LOG_DIR%\" goto :err_logdir
+set "LOG=%LOG_DIR%\ApiMon.log"
+
+tasklist /fi "imagename eq %TARGET_NAME%" /fo csv /nh 2>nul | find /i "%TARGET_NAME%" >nul
+if errorlevel 1 goto :backup_log
+echo.
+echo [WARNING] %TARGET_NAME% 이(가) 이미 실행 중임.
+echo           고정 서버 포트를 쓰므로 실행 중인 프로세스를 먼저 종료해야 함.
+echo           (종료하지 않고 실행 중인 프로세스에 연결하려면: ApiMon.exe -n %TARGET_NAME%)
+echo.
+echo   Y : 실행 중인 프로세스를 종료하고 새로 실행
+echo   N : 종료하지 않고 하나 더 실행
+echo   C : 취소
+choice /c YNC /n /m "선택 [Y/N/C]: "
+if errorlevel 3 goto :cancel
+if errorlevel 2 goto :backup_log
+
+echo %TARGET_NAME% 종료 중 ...
+taskkill /im "%TARGET_NAME%" /f
+set /a WAIT=0
+:wait_exit
+tasklist /fi "imagename eq %TARGET_NAME%" /fo csv /nh 2>nul | find /i "%TARGET_NAME%" >nul
+if errorlevel 1 goto :backup_log
+set /a WAIT+=1
+if %WAIT% GEQ 10 goto :err_kill
+timeout /t 1 /nobreak >nul
+goto :wait_exit
+
+:backup_log
+if not exist "%LOG%" goto :run
+for /f "usebackq delims=" %%T in (`powershell -NoProfile -Command "Get-Date -Format yyyyMMdd_HHmmss"`) do set "STAMP=%%T"
+move /y "%LOG%" "%LOG_DIR%\ApiMon_%STAMP%.log" >nul
+echo 이전 로그 보관: %LOG_DIR%\ApiMon_%STAMP%.log
+
+:run
+echo.
+echo 대상   : %TARGET_FULL% %TARGET_ARGS%
+echo 폴더   : %TARGET_DIR%
+echo 로그   : %LOG%
+echo API    : %APIS%
+echo 짝 API : %PAIRS%
+echo.
+if "%HIDE%"=="1" goto :run_hidden
+echo 감시를 끝내려면 이 창에서 q 를 누름. 대상 프로그램은 계속 실행됨.
+echo ----------------------------------------------------------------------
+pushd "%TARGET_DIR%"
+"%~dp0ApiMon.exe" -a "%APIS%" -pair "%PAIRS%" -stack %STACK% -o "%LOG%" -- "%TARGET_FULL%" %TARGET_ARGS%
+set "RC=%ERRORLEVEL%"
+popd
+echo ----------------------------------------------------------------------
+if "%RC%"=="3" goto :err_running
+echo ApiMon 종료됨 (코드 %RC%). 로그: %LOG%
+goto :end
+
+:run_hidden
+echo ----------------------------------------------------------------------
+pushd "%TARGET_DIR%"
+"%~dp0ApiMon.exe" -hide -a "%APIS%" -pair "%PAIRS%" -stack %STACK% -o "%LOG%" -- "%TARGET_FULL%" %TARGET_ARGS%
+set "RC=%ERRORLEVEL%"
+popd
+echo ----------------------------------------------------------------------
+if "%RC%"=="3" goto :err_running
+if not "%RC%"=="0" goto :err_hidden
+echo 백그라운드 감시 시작됨. 이 창은 닫아도 됨.
+echo 장애 재현 후 ApiMon_stop_dist.bat 을 실행하면 감시가 종료됨.
+goto :end
+
+:err_hidden
+echo [ERROR] 감시가 시작되지 않음 (코드 %RC%). 이 로그 파일을 전달해야 함: %LOG%
+goto :end
+
+:err_running
+echo [ERROR] ApiMon 이 이미 실행 중임. ApiMon_stop_dist.bat 으로 먼저 종료한 뒤 다시 실행해야 함.
+goto :end
+
+:err_apimon
+echo [ERROR] 이 bat 파일과 같은 폴더에 ApiMon.exe 가 없음: %~dp0
+goto :end
+
+:err_target
+echo [ERROR] 대상 프로그램이 없음: %TARGET_FULL%
+echo         이 bat 파일 위쪽의 TARGET 설정을 확인해야 함.
+goto :end
+
+:cancel
+echo 취소함.
+goto :end
+
+:err_kill
+echo [ERROR] %TARGET_NAME% 을(를) 종료하지 못함.
+echo         대상이 관리자 권한으로 실행 중이면 이 bat 파일도 "관리자 권한으로 실행" 해야 함.
+goto :end
+
+:err_logdir
+echo [ERROR] 로그 폴더가 없음: %LOG_DIR%
+goto :end
+
+:end
+echo.
+pause
+endlocal
